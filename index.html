@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; object-src blob:; frame-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#7ED3F7">
 <meta name="robots" content="noindex">
 <meta name="format-detection" content="telephone=no">
@@ -68,6 +68,8 @@ legend { font-weight: 600; margin-bottom: 6px; padding: 0; }
 .toast { position: fixed; z-index: 9; left: 50%; bottom: calc(var(--bar) + 12px); width: max-content; max-width: min(420px, calc(100vw - 32px)); background: var(--ink); color: #fff; padding: 12px 18px; border-radius: 12px; font-size: 15px; text-align: center; opacity: 0; visibility: hidden; transform: translate(-50%, 10px); transition: opacity 200ms var(--ease), transform 200ms var(--ease), visibility 0s 200ms; }
 .toast.on { opacity: 1; visibility: visible; transform: translate(-50%, 0); transition-delay: 0s; }
 #sheet { display: none; }
+.print-help { margin: 12px 0 0; color: #456476; font-size: 13px; line-height: 1.6; text-align: center; }
+@media (min-width: 860px) { .print-help { grid-column: 1; } }
 
 @media (hover: hover) and (pointer: fine) {
   .btn:hover { background: #C4EAFB; }
@@ -89,7 +91,7 @@ legend { font-weight: 600; margin-bottom: 6px; padding: 0; }
 @media print {
   html, body { height: 100%; min-height: 0; margin: 0; overflow: hidden; background: #fff; }
   body > :not(#sheet) { display: none !important; }
-  #sheet { display: block; position: fixed; top: -.3mm; left: -.3mm; width: calc(100% + .6mm); height: calc(100% + .6mm); object-fit: contain; }
+  #sheet { display: block !important; position: absolute; top: 0; left: 0; width: 100mm; height: 148mm; max-width: none; max-height: none; object-fit: fill; margin: 0; padding: 0; }
 }
 </style>
 </head>
@@ -139,6 +141,7 @@ legend { font-weight: 600; margin-bottom: 6px; padding: 0; }
     <button type="button" class="btn" data-act="save"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10.5l5 5 5-5M4 20h16"/></svg>Tải ảnh</button>
     <button type="button" class="btn" data-act="share"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3M7.5 7 12 2.8 16.5 7M6 11H5v10h14V11h-1"/></svg>Chia sẻ</button>
   </div>
+<p class="print-help">Nút In mở riêng một tờ QR. Trên iPhone: Chia sẻ → In → chọn Canon SELPHY, khổ Postcard/P.</p>
 </main>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <img id="sheet" alt="">
@@ -434,10 +437,90 @@ function download(file) {
   a.href = url; a.download = file.name; document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
+/* One local image-only PDF page. No customer details are sent to a server. */
+function buildPrintPdf(jpeg, pixelWidth, pixelHeight) {
+  const encoder = new TextEncoder(), chunks = [], offsets = [0];
+  let length = 0;
+  const width = (100 * 72 / 25.4).toFixed(5), height = (148 * 72 / 25.4).toFixed(5);
+  const append = (value) => {
+    const bytes = typeof value === 'string' ? encoder.encode(value) : value;
+    chunks.push(bytes); length += bytes.byteLength;
+  };
+  const object = (id, value) => {
+    offsets[id] = length; append(`${id} 0 obj\n${value}\nendobj\n`);
+  };
+  append('%PDF-1.7\n'); append(new Uint8Array([37, 226, 227, 207, 211, 10]));
+  object(1, '<< /Type /Catalog /Pages 2 0 R /PageLayout /SinglePage /ViewerPreferences << /PrintScaling /None /PickTrayByPDFSize true >> >>');
+  object(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+  object(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} ${height}] /CropBox [0 0 ${width} ${height}] /Resources << /XObject << /QR 4 0 R >> >> /Contents 5 0 R >>`);
+  offsets[4] = length;
+  append(`4 0 obj\n<< /Type /XObject /Subtype /Image /Width ${pixelWidth} /Height ${pixelHeight} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.byteLength} >>\nstream\n`);
+  append(jpeg); append('\nendstream\nendobj\n');
+  const painting = `q\n${width} 0 0 ${height} 0 0 cm\n/QR Do\nQ\n`;
+  object(5, `<< /Length ${encoder.encode(painting).byteLength} >>\nstream\n${painting}endstream`);
+  object(6, '<< /Title (VietinBank QR - 100x148mm) /Producer (VietinBank QR local print) >>');
+  const xref = length;
+  append('xref\n0 7\n0000000000 65535 f \n');
+  for (let id = 1; id <= 6; id++) append(`${String(offsets[id]).padStart(10, '0')} 00000 n \n`);
+  append(`trailer\n<< /Size 7 /Root 1 0 R /Info 6 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new Blob(chunks, { type: 'application/pdf' });
+}
+
+function makePrintFile(d) {
+  const key = `pdf|${keyOf(d)}`;
+  if (!cache.has(key)) {
+    const job = (async () => {
+      const image = await makeImage('print', d);
+      const bytes = new Uint8Array(await image.arrayBuffer());
+      const pdf = buildPrintPdf(bytes, FORMATS.print.w, FORMATS.print.h);
+      return new File([pdf], image.name.replace(/\.jpg$/i, '.pdf'), { type: 'application/pdf' });
+    })();
+    job.catch(() => cache.delete(key)); cache.set(key, job);
+  }
+  return cache.get(key);
+}
+
+let printPdfUrl = '';
+async function openPrintDocument(d) {
+  // Open synchronously while the click/key gesture is still active on Safari.
+  const printWindow = window.open('about:blank', 'vietinbank-qr-print');
+  if (printWindow) {
+    try {
+      printWindow.opener = null;
+      printWindow.document.title = 'Đang chuẩn bị bản in QR';
+      printWindow.document.body.textContent = 'Đang chuẩn bị một tờ QR để in…';
+    } catch { /* the document will be replaced with the PDF when ready */ }
+  }
+  try {
+    const file = await makePrintFile(d), latest = read();
+    if (!latest.ok || keyOf(latest) !== keyOf(d)) throw new Error('stale');
+    if (printWindow && printWindow.closed) return;
+    if (printWindow) {
+      const url = URL.createObjectURL(file);
+      if (printPdfUrl) URL.revokeObjectURL(printPdfUrl);
+      printPdfUrl = url;
+      try {
+        printWindow.location.replace(url);
+        toast('Đã mở riêng tờ QR. Trên iPhone, chọn Chia sẻ → In rồi chọn Canon SELPHY.');
+      } catch {
+        URL.revokeObjectURL(url); printPdfUrl = '';
+        if (!printWindow.closed) printWindow.close();
+        download(file); toast('Đã tải bản in PDF một trang. Mở tệp và chọn In.');
+      }
+    } else {
+      download(file);
+      toast('Đã tải bản in PDF một trang. Mở tệp và chọn In.');
+    }
+  } catch (error) {
+    if (printWindow && !printWindow.closed) printWindow.close();
+    throw error;
+  }
+}
+
 const canShare = (file) => !!(navigator.canShare && navigator.canShare({ files: [file] }));
 
 const actions = {
-  async print(d) { await loadSheet(d); window.print(); },
+  async print(d) { await openPrintDocument(d); },
   async save(d) {
     const file = await makeImage(format(), d);
     if (isIOS && canShare(file)) { // Safari chỉ đưa ảnh vào Thư viện qua bảng chia sẻ
@@ -467,8 +550,7 @@ const actions = {
     toast('Trình duyệt này không chia sẻ trực tiếp được nên ảnh đã được tải về. Mở Zalo để gửi ảnh.');
   },
 };
-document.querySelector('.actions').addEventListener('click', async (e) => {
-  const btn = e.target.closest('button');
+async function runAction(btn) {
   if (!btn || btn.getAttribute('aria-busy') === 'true') return;
   const d = read();
   if (!d.ok) {
@@ -480,6 +562,12 @@ document.querySelector('.actions').addEventListener('click', async (e) => {
   try { await actions[btn.dataset.act](d); }
   catch (err) { if (err.name !== 'AbortError') toast('Chưa tạo được ảnh. Hãy bấm lại một lần nữa.'); }
   finally { btn.removeAttribute('aria-busy'); }
+}
+document.querySelector('.actions').addEventListener('click', (e) => runAction(e.target.closest('button')));
+window.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'p') {
+    e.preventDefault(); runAction(document.querySelector('[data-act=print]'));
+  }
 });
 
 acc.addEventListener('input', refresh);
@@ -498,7 +586,7 @@ $('clear').addEventListener('click', () => {
   cache.clear(); dropSheet();
   refresh(); acc.focus();
 });
-// Ctrl + P cũng in đúng ảnh QR, không in giao diện trang.
+// Native browser-menu printing keeps a QR-only fallback. Ctrl/Cmd+P opens the PDF above.
 window.addEventListener('beforeprint', () => { if (!read().ok) toast('Nhập đủ thông tin trước khi in.'); });
 
 refresh();
@@ -507,3 +595,4 @@ Promise.all([500, 600].map((w) => document.fonts.load(`${w} 42px "SVN-Gilroy"`, 
 </script>
 </body>
 </html>
+
